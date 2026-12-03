@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any
@@ -16,6 +17,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     CONF_BASE_CURRENCY,
+    CONF_CASH_AMOUNT,
     CONF_REBALANCE_PRECISION,
     CONF_SCAN_INTERVAL,
     CONF_VALORS,
@@ -63,11 +65,50 @@ class ValorData:
         return self.target_share is not None and self.target_share > 0
 
 
+def _cash_amount(entry: ConfigEntry) -> float | None:
+    """Tracked free cash from the entry, or None when cash tracking is off."""
+    value = entry.data.get(CONF_CASH_AMOUNT)
+    if value is None:
+        return None
+    return max(0.0, float(value))
+
+
+def _unit_value(item: ValorData) -> float:
+    """Per-unit value of the valor in the base currency."""
+    assert item.quote is not None and item.fx_rate is not None
+    return item.quote.price * item.fx_rate
+
+
+def _rebalance_units(
+    item: ValorData, universe: float, precision: int
+) -> float | None:
+    """Unrounded-to-target unit delta for the valor, or None if not computable.
+
+    Positive: buy, negative: sell. The delta targets universe × target share,
+    rounded to `precision` decimal places.
+    """
+    if (
+        not item.has_target
+        or item.quote is None
+        or not item.quote.price
+        or item.value is None
+        or not item.fx_rate
+    ):
+        return None
+    target_value = universe * (item.target_share or 0.0) / 100
+    raw = (target_value - item.value) / _unit_value(item)
+    return round(raw, precision)
+
+
 @dataclass
 class WalletData:
     """Result of one coordinator update."""
 
     valors: dict[str, ValorData] = field(default_factory=dict)
+    # Tracked free cash (base currency); None when cash tracking is off.
+    cash: float | None = None
+    # Cash left after executing the suggested rebalance trades.
+    cash_after_rebalance: float | None = None
 
     @property
     def total(self) -> float | None:
@@ -76,6 +117,14 @@ class WalletData:
         if not values:
             return None
         return sum(values)
+
+    @property
+    def rebalance_universe(self) -> float | None:
+        """Valor total plus tracked cash: the base for target shares."""
+        total = self.total
+        if total is None:
+            return None
+        return total + (self.cash or 0.0)
 
     @property
     def all_available(self) -> bool:
@@ -148,25 +197,39 @@ class WalletCoordinator(DataUpdateCoordinator[WalletData]):
             data.valors[symbol] = item
 
         # Rebalance in whole wallet context: how many units to buy (+) or sell
-        # (-) so the valor's value reaches total × target share. Rounded to the
+        # (-) so the valor's value reaches universe × target share. The
+        # universe is the valor total plus the tracked free cash (when cash
+        # tracking is enabled), so leftover cash is treated as an implicit 0%
+        # position and the plan deploys it into undervalued valors — i.e. the
+        # cash share of the portfolio is minimized. Rounded to the
         # wallet-configured number of decimal places (0 = whole units only).
-        total = data.total
-        if total is not None and total > 0:
+        cash = _cash_amount(self.entry)
+        data.cash = cash
+        universe = data.rebalance_universe
+        if universe is not None and universe > 0:
+            step = 10**self.rebalance_precision
+            # Sells first: they free cash used by the buys in the second pass.
+            remaining_cash = cash or 0.0
             for item in data.valors.values():
-                if (
-                    not item.has_target
-                    or item.quote is None
-                    or not item.quote.price
-                    or item.value is None
-                    or not item.fx_rate
-                ):
+                units = _rebalance_units(item, universe, self.rebalance_precision)
+                if units is not None and units < 0:
+                    item.rebalance_units = units
+                    remaining_cash += -units * _unit_value(item)
+            for item in data.valors.values():
+                if item.rebalance_units is not None:
+                    continue  # already set by the sell pass
+                units = _rebalance_units(item, universe, self.rebalance_precision)
+                if units is None or units <= 0:
                     continue
-                target_value = total * item.target_share / 100
-                unit_value = item.quote.price * item.fx_rate  # per-unit value in base currency
-                item.rebalance_units = round(
-                    (target_value - item.value) / unit_value,
-                    self.rebalance_precision,
-                )
+                # A buy can never exceed the cash actually available.
+                unit_value = _unit_value(item)
+                max_units = math.floor(remaining_cash / unit_value * step) / step
+                units = min(units, max_units)
+                if units > 0:
+                    item.rebalance_units = units
+                    remaining_cash -= units * unit_value
+            if cash is not None:
+                data.cash_after_rebalance = round(remaining_cash, 2)
 
         if not data.all_available:
             _LOGGER.warning(

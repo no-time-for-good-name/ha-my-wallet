@@ -512,6 +512,7 @@ class ValorSensor(WalletBaseSensor):
         if quote.short_name:
             attributes[ATTR_SHORT_NAME] = quote.short_name
         total = self.data.total
+        universe = self.data.rebalance_universe
         share = _share(valor, total)
         if share is not None:
             attributes[ATTR_SHARE] = share
@@ -521,9 +522,12 @@ class ValorSensor(WalletBaseSensor):
                     valor.value / total * 100 - valor.target_share, 2
                 )
                 # Positive rebalance amount: buy for this much to reach the target.
-                attributes[ATTR_REBALANCE_AMOUNT] = round(
-                    total * valor.target_share / 100 - valor.value, 2
-                )
+                # Targets apply to the rebalance universe (valor total + cash).
+                if total is not None and valor.value is not None:
+                    base = universe if universe is not None else total
+                    attributes[ATTR_REBALANCE_AMOUNT] = round(
+                        base * (valor.target_share or 0.0) / 100 - valor.value, 2
+                    )
         if valor.has_target:
             attributes[ATTR_TARGET_SHARE] = valor.target_share
             if valor.rebalance_units is not None:
@@ -584,6 +588,7 @@ class ValorDeviationSensor(WalletBaseSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         valor = self._valor
         total = self.coordinator.data.total
+        universe = self.coordinator.data.rebalance_universe
         attributes: dict[str, Any] = {ATTR_SYMBOL: self._symbol}
         if valor is None or not valor.has_target:
             return attributes
@@ -593,8 +598,10 @@ class ValorDeviationSensor(WalletBaseSensor):
         attributes[ATTR_SHARE] = _share(valor, total)
         attributes[ATTR_VALUE] = round(valor.value, 2)
         # Positive rebalance amount: buy for this much to reach the target.
+        # Targets apply to the rebalance universe (valor total + cash).
+        base = universe if universe is not None else total
         attributes[ATTR_REBALANCE_AMOUNT] = round(
-            total * valor.target_share / 100 - valor.value, 2
+            base * (valor.target_share or 0.0) / 100 - valor.value, 2
         )
         if valor.rebalance_units is not None:
             # Positive: buy this many units, negative: sell them.
@@ -622,7 +629,7 @@ class WalletTotalSensor(WalletBaseSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
         total = data.total
-        return {
+        attributes: dict[str, Any] = {
             "valors": {
                 symbol: {
                     "amount": valor.amount,
@@ -640,6 +647,11 @@ class WalletTotalSensor(WalletBaseSensor):
                 symbol for symbol, valor in data.valors.items() if not valor.available
             ),
         }
+        if data.cash is not None:
+            attributes["cash"] = data.cash
+            attributes["rebalance_universe"] = data.rebalance_universe
+            attributes["cash_after_rebalance"] = data.cash_after_rebalance
+        return attributes
 
 
 class WalletInvestedSensor(WalletBaseSensor):
