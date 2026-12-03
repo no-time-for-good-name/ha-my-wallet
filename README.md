@@ -94,7 +94,7 @@ Changes take effect immediately (the wallet reloads automatically).
 |---|---|---|
 | `sensor.<wallet>_<symbol>` | valor value in base currency | `amount`, `unit_price`, `quote_currency`, `fx_rate`, `day_change`, `day_change_pct`, `short_name`, `share`, `target_share`, `share_deviation`, `rebalance_amount`, `rebalance_units`, `rebalance_precision` |
 | `sensor.<wallet>_<symbol>_deviation` | actual share − target share, in percent points (unavailable when no target is set) | `target_share`, `share`, `value`, `rebalance_amount`, `rebalance_units`, `rebalance_precision` |
-| `sensor.<wallet>_total` | wallet total in base currency | `valors` (per-valor breakdown incl. `share`, `target_share`), `unavailable_valors` |
+| `sensor.<wallet>_total` | wallet total in base currency | `valors` (per-valor breakdown incl. `share`, `target_share`), `unavailable_valors`, `cash`, `rebalance_universe`, `cash_after_rebalance` (last three when cash tracking is on) |
 | `sensor.<wallet>_invested` | invested amount (unavailable when not set) | — |
 | `sensor.<wallet>_cash` | tracked free cash (unavailable when not enabled) | — |
 | `sensor.<wallet>_profit` | `total − invested` (free cash counts towards the profit when tracking is enabled) | `invested`, `total`, `cash` |
@@ -121,6 +121,16 @@ of the wallet it should represent. The integration then computes:
   rounded to the wallet's **rebalance precision** — a per-wallet setting
   (0–3 decimal places, default 0) in the wallet settings. With precision 0
   the wallet only rebalances in whole units; 1–3 allow fractional buys/sells.
+
+**Cash-aware rebalancing.** When free-cash tracking is enabled, the target
+shares apply to the *rebalance universe* — the valor total **plus** the
+tracked free cash. Leftover cash is therefore treated as an implicit 0 %
+position: the suggested trades deploy idle cash into undervalued valors
+(and finance the buys with the proceeds of the sells), minimizing the cash
+share of the portfolio. Buys are capped by the cash actually available, so
+the whole plan is executable as-is. The *Total* sensor exposes the
+`rebalance_universe` and `cash_after_rebalance` attributes when cash
+tracking is on.
 
 Shares are calculated against the total of currently *available* valors —
 if one symbol temporarily fails to update, the remaining shares are relative
